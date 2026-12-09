@@ -1,0 +1,36 @@
+# Go build artifacts
+/pagent
+/pagent.exe
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+
+# Local env & secrets
+.env
+.env.local
+config.local.yaml
+
+# Local SQLite databases
+*.db
+*.db-shm
+*.db-wal
+
+# Frontend
+web/node_modules/
+web/dist/*
+!web/dist/.gitkeep
+*.tsbuildinfo
+
+# Local scratch
+/friendWordx/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
