@@ -4,17 +4,12 @@ import type {
   AppConfigHistoryEntry,
   AppConfigPublishInput,
   AppConfigSnapshot,
-  FileNode,
-  FilePreview,
-  LocalBrowseResult,
   Message,
   RemoteModel,
   Run,
   RunStep,
   Session,
   StreamEvent,
-  TxChangeSet,
-  Workspace,
 } from './types'
 
 async function reqJSON<T>(url: string, init?: RequestInit): Promise<T> {
@@ -77,65 +72,21 @@ export class HttpAgentClient implements AgentClient {
     })
   }
 
-  async listWorkspaces(): Promise<Workspace[]> {
-    const res = await reqJSON<{ workspaces: Workspace[] }>('/api/workspaces')
-    return res.workspaces || []
-  }
-
-  async createWorkspace(name: string, rootPath: string): Promise<Workspace> {
-    const res = await reqJSON<{ workspace: Workspace }>('/api/workspaces', {
-      method: 'POST',
-      body: JSON.stringify({ name, root_path: rootPath }),
-    })
-    return res.workspace
-  }
-
-  async deleteWorkspace(id: string): Promise<void> {
-    await reqJSON(`/api/workspaces/${encodeURIComponent(id)}`, { method: 'DELETE' })
-  }
-
-  browseLocalFS(path = ''): Promise<LocalBrowseResult> {
-    const q = path ? `?path=${encodeURIComponent(path)}` : ''
-    return reqJSON<LocalBrowseResult>(`/api/fs/browse${q}`)
-  }
-
-  createLocalDir(parentPath: string, name: string): Promise<{ path: string; name: string }> {
-    return reqJSON<{ path: string; name: string }>('/api/fs/mkdir', {
-      method: 'POST',
-      body: JSON.stringify({ parent_path: parentPath, name }),
-    })
-  }
-
-  async getWorkspaceFiles(workspaceId: string): Promise<FileNode[]> {
-    const res = await reqJSON<{ tree: FileNode[] }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/files`)
-    return res.tree || []
-  }
-
-  readWorkspaceFile(workspaceId: string, relPath: string): Promise<FilePreview> {
-    return reqJSON<FilePreview>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/file?path=${encodeURIComponent(relPath)}`
-    )
-  }
-
-  async reindexWorkspace(workspaceId: string): Promise<{ total_files: number; indexed_files: number }> {
-    const res = await reqJSON<{ sync: { total_files: number; indexed_files: number } }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/reindex`,
-      { method: 'POST' }
-    )
-    return res.sync
-  }
-
-  async listSessions(workspaceId: string): Promise<Session[]> {
-    const res = await reqJSON<{ sessions: Session[] }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/sessions`)
+  async listSessions(): Promise<Session[]> {
+    const res = await reqJSON<{ sessions: Session[] }>('/api/sessions')
     return res.sessions || []
   }
 
-  async createSession(workspaceId: string, title = '新会话'): Promise<Session> {
-    const res = await reqJSON<{ session: Session }>(`/api/workspaces/${encodeURIComponent(workspaceId)}/sessions`, {
+  async createSession(title = '新会话'): Promise<Session> {
+    const res = await reqJSON<{ session: Session }>('/api/sessions', {
       method: 'POST',
       body: JSON.stringify({ title }),
     })
     return res.session
+  }
+
+  async deleteSession(id: string): Promise<void> {
+    await reqJSON(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' })
   }
 
   async listMessages(sessionId: string): Promise<Message[]> {
@@ -156,8 +107,8 @@ export class HttpAgentClient implements AgentClient {
     return res.runs || []
   }
 
-  getRun(runId: string): Promise<{ run: Run; changeset: TxChangeSet | null }> {
-    return reqJSON<{ run: Run; changeset: TxChangeSet | null }>(`/api/runs/${encodeURIComponent(runId)}`)
+  getRun(runId: string): Promise<{ run: Run }> {
+    return reqJSON<{ run: Run }>(`/api/runs/${encodeURIComponent(runId)}`)
   }
 
   async listRunSteps(runId: string): Promise<RunStep[]> {
@@ -186,7 +137,6 @@ export class HttpAgentClient implements AgentClient {
       'tool_start',
       'tool_end',
       'validation_retry',
-      'approval_required',
       'user_input_required',
       'run_usage',
       'run_done',
@@ -209,35 +159,5 @@ export class HttpAgentClient implements AgentClient {
     return () => {
       es.close()
     }
-  }
-
-  async listTransactions(workspaceId: string): Promise<TxChangeSet[]> {
-    const res = await reqJSON<{ transactions: TxChangeSet[] }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/transactions`
-    )
-    return res.transactions || []
-  }
-
-  async approveTransaction(txId: string, itemIds: string[]): Promise<TxChangeSet> {
-    const res = await reqJSON<{ transaction: TxChangeSet }>(
-      `/api/transactions/${encodeURIComponent(txId)}/approve`,
-      { method: 'POST', body: JSON.stringify({ item_ids: itemIds }) }
-    )
-    return res.transaction
-  }
-
-  rejectTransaction(txId: string, feedback: string): Promise<{ transaction: TxChangeSet; replan_run?: Run | null }> {
-    return reqJSON<{ transaction: TxChangeSet; replan_run?: Run | null }>(
-      `/api/transactions/${encodeURIComponent(txId)}/reject`,
-      { method: 'POST', body: JSON.stringify({ feedback }) }
-    )
-  }
-
-  async rollbackTransaction(txId: string): Promise<TxChangeSet> {
-    const res = await reqJSON<{ transaction: TxChangeSet }>(
-      `/api/transactions/${encodeURIComponent(txId)}/rollback`,
-      { method: 'POST' }
-    )
-    return res.transaction
   }
 }

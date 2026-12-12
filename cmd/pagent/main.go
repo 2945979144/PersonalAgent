@@ -15,12 +15,10 @@ import (
 
 	"github.com/2945979144/PersonalAgent/internal/agent"
 	"github.com/2945979144/PersonalAgent/internal/config"
-	"github.com/2945979144/PersonalAgent/internal/indexer"
 	"github.com/2945979144/PersonalAgent/internal/llm"
 	"github.com/2945979144/PersonalAgent/internal/server"
 	"github.com/2945979144/PersonalAgent/internal/storage"
 	"github.com/2945979144/PersonalAgent/internal/tool"
-	"github.com/2945979144/PersonalAgent/internal/tx"
 )
 
 func main() {
@@ -44,10 +42,8 @@ func main() {
 	}
 	defer store.Close()
 
-	idx := indexer.New(store)
-	txEngine := tx.NewEngine(store, idx, cfg.SnapshotsDir())
 	registry := tool.NewRegistry()
-	tool.RegisterBuiltins(registry, store, idx, txEngine, func() []config.Skill {
+	tool.RegisterBuiltins(registry, func() []config.Skill {
 		return cfgMgr.Get().Skills
 	})
 
@@ -62,13 +58,13 @@ func main() {
 		)
 	}
 
-	orch := agent.NewOrchestrator(cfg, store, idx, txEngine, registry, buildProvider(cfg))
+	orch := agent.NewOrchestrator(cfg, store, registry, buildProvider(cfg))
 	cfgMgr.OnChange(func(next *config.Config) {
 		orch.UpdateConfig(next, buildProvider(next))
 		log.Printf("[AppConfig] Hot-reloaded v%d -> profile=%s model=%s (%s)", next.Version, next.ActiveProfileID, next.LLM.Model, next.LLM.BaseURL)
 	})
 
-	srv := server.New(cfgMgr, store, idx, orch)
+	srv := server.New(cfgMgr, store, orch)
 
 	httpServer := &http.Server{
 		Addr:              cfg.Server.Addr,
@@ -78,7 +74,7 @@ func main() {
 
 	url := "http://" + cfg.Server.Addr
 	fmt.Printf("===================================================\n")
-	fmt.Printf("  PersonalAgent Workbench (Local-First Go Runtime)\n")
+	fmt.Printf("  PersonalAgent Runtime (常工 · 私域运营 Agent)\n")
 	fmt.Printf("  URL      : %s\n", url)
 	fmt.Printf("  Model    : %s (%s)\n", cfg.LLM.Model, cfg.LLM.BaseURL)
 	fmt.Printf("  Data Dir : %s\n", cfg.DataDir)

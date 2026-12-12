@@ -14,45 +14,35 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/2945979144/PersonalAgent/internal/config"
-	"github.com/2945979144/PersonalAgent/internal/indexer"
 	"github.com/2945979144/PersonalAgent/internal/llm"
 	"github.com/2945979144/PersonalAgent/internal/storage"
 	"github.com/2945979144/PersonalAgent/internal/tool"
-	"github.com/2945979144/PersonalAgent/internal/tx"
 )
 
-// Orchestrator coordinates concurrent sessions, workspace write locks, FSM runs, and transactions.
+// Orchestrator coordinates concurrent sessions, FSM runs, guardrails, and live event streaming.
 type Orchestrator struct {
 	cfg      *config.Config
 	store    *storage.Store
-	indexer  *indexer.Indexer
-	txEngine *tx.Engine
 	registry *tool.Registry
 	bus      *EventBus
 
 	mu            sync.RWMutex
 	provider      llm.Provider
-	wsLocks       map[string]*sync.RWMutex
 	activeCancels map[string]context.CancelFunc
 }
 
 func NewOrchestrator(
 	cfg *config.Config,
 	store *storage.Store,
-	idx *indexer.Indexer,
-	txEngine *tx.Engine,
 	registry *tool.Registry,
 	provider llm.Provider,
 ) *Orchestrator {
 	return &Orchestrator{
 		cfg:           cfg,
 		store:         store,
-		indexer:       idx,
-		txEngine:      txEngine,
 		registry:      registry,
 		bus:           NewEventBus(),
 		provider:      provider,
-		wsLocks:       make(map[string]*sync.RWMutex),
 		activeCancels: make(map[string]context.CancelFunc),
 	}
 }
@@ -89,17 +79,6 @@ func (o *Orchestrator) getProvider() llm.Provider {
 	return o.provider
 }
 
-func (o *Orchestrator) workspaceLock(wsID string) *sync.RWMutex {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	lk, ok := o.wsLocks[wsID]
-	if !ok {
-		lk = &sync.RWMutex{}
-		o.wsLocks[wsID] = lk
-	}
-	return lk
-}
-
 func (o *Orchestrator) registerCancel(runID string, cancel context.CancelFunc) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -133,10 +112,6 @@ func (o *Orchestrator) StartRun(ctx context.Context, sessionID, userContent, thi
 	if err != nil {
 		return storage.Run{}, fmt.Errorf("load session: %w", err)
 	}
-	ws, err := o.store.GetWorkspace(ctx, sess.WorkspaceID)
-	if err != nil {
-		return storage.Run{}, fmt.Errorf("load workspace: %w", err)
-	}
 
 	if thinkingMode == "" {
 		thinkingMode = sess.ThinkingMode
@@ -147,7 +122,6 @@ func (o *Orchestrator) StartRun(ctx context.Context, sessionID, userContent, thi
 		_ = o.store.UpdateSessionThinkingMode(ctx, sess.ID, thinkingMode)
 	}
 
-	// Auto-title new session from first user message
 	if sess.Title == "" || sess.Title == "New Session" || sess.Title == "新会话" {
 		title := userContent
 		runes := []rune(title)
@@ -183,7 +157,7 @@ func (o *Orchestrator) StartRun(ctx context.Context, sessionID, userContent, thi
 	runCtx, cancel := context.WithCancel(context.Background())
 	o.registerCancel(run.ID, cancel)
 
-	go o.executeFSM(runCtx, cancel, ws, sess, run)
+	go o.executeFSM(runCtx, cancel, sess, run)
 	return run, nil
 }
 
@@ -205,81 +179,7 @@ func (o *Orchestrator) ReplyToRun(ctx context.Context, runID, answer string) (st
 	return o.StartRun(ctx, prevRun.SessionID, answer, prevRun.ThinkingMode)
 }
 
-// ApproveTransaction acquires the workspace write lock, commits selected ChangeSet items, and updates Run status.
-func (o *Orchestrator) ApproveTransaction(ctx context.Context, txID string, approvedItemIDs []string) (storage.TxChangeSet, error) {
-	cs, err := o.store.GetChangeSet(ctx, txID)
-	if err != nil {
-		return storage.TxChangeSet{}, err
-	}
-	lk := o.workspaceLock(cs.WorkspaceID)
-	lk.Lock()
-	defer lk.Unlock()
-
-	committed, err := o.txEngine.Commit(ctx, txID, approvedItemIDs)
-	if err != nil {
-		return committed, err
-	}
-
-	if run, rErr := o.store.GetRun(ctx, cs.RunID); rErr == nil {
-		now := time.Now().UTC()
-		run.Status = storage.RunStatusCompleted
-		run.FinishedAt = &now
-		_ = o.store.UpdateRun(ctx, run)
-	}
-	return committed, nil
-}
-
-// RejectTransaction marks the pending ChangeSet as rejected and optionally launches a re-planning Run with feedback.
-func (o *Orchestrator) RejectTransaction(ctx context.Context, txID, feedback string) (storage.TxChangeSet, *storage.Run, error) {
-	cs, err := o.store.GetChangeSet(ctx, txID)
-	if err != nil {
-		return storage.TxChangeSet{}, nil, err
-	}
-	rejected, err := o.txEngine.Reject(ctx, txID, feedback)
-	if err != nil {
-		return rejected, nil, err
-	}
-
-	run, rErr := o.store.GetRun(ctx, cs.RunID)
-	if rErr == nil {
-		now := time.Now().UTC()
-		run.Status = storage.RunStatusCancelled
-		run.FinishedAt = &now
-		_ = o.store.UpdateRun(ctx, run)
-	}
-
-	if strings.TrimSpace(feedback) != "" && rErr == nil {
-		newRun, err := o.StartRun(ctx, run.SessionID, "我拒绝了刚才的变更计划，请按以下意见重新规划：\n"+strings.TrimSpace(feedback), run.ThinkingMode)
-		if err != nil {
-			return rejected, nil, err
-		}
-		return rejected, &newRun, nil
-	}
-	return rejected, nil, nil
-}
-
-// RollbackTransaction acquires the workspace write lock and reverts a committed ChangeSet.
-func (o *Orchestrator) RollbackTransaction(ctx context.Context, txID string) (storage.TxChangeSet, error) {
-	cs, err := o.store.GetChangeSet(ctx, txID)
-	if err != nil {
-		return storage.TxChangeSet{}, err
-	}
-	lk := o.workspaceLock(cs.WorkspaceID)
-	lk.Lock()
-	defer lk.Unlock()
-
-	rolled, err := o.txEngine.Rollback(ctx, txID)
-	if err != nil {
-		return rolled, err
-	}
-	if run, rErr := o.store.GetRun(ctx, cs.RunID); rErr == nil {
-		run.Status = storage.RunStatusRolledBack
-		_ = o.store.UpdateRun(ctx, run)
-	}
-	return rolled, nil
-}
-
-func (o *Orchestrator) executeFSM(ctx context.Context, cancel context.CancelFunc, ws storage.Workspace, sess storage.Session, run storage.Run) {
+func (o *Orchestrator) executeFSM(ctx context.Context, cancel context.CancelFunc, sess storage.Session, run storage.Run) {
 	defer cancel()
 	defer o.clearCancel(run.ID)
 	defer o.bus.CloseRun(run.ID)
@@ -293,7 +193,7 @@ func (o *Orchestrator) executeFSM(ctx context.Context, cancel context.CancelFunc
 		run.DurationMS = time.Since(startTime).Milliseconds()
 		run.ErrorMessage = errMsg
 		run.PendingQuestion = pendingQ
-		if status != storage.RunStatusAwaitingApproval && status != storage.RunStatusAwaitingInput {
+		if status != storage.RunStatusAwaitingInput {
 			run.FinishedAt = &now
 		}
 		_ = o.store.UpdateRun(context.Background(), run)
@@ -313,11 +213,6 @@ func (o *Orchestrator) executeFSM(ctx context.Context, cancel context.CancelFunc
 	if provider == nil {
 		finalize(storage.RunStatusFailed, "LLM provider is not initialized", "")
 		return
-	}
-
-	// Ensure workspace FTS5 index is reasonably fresh before exploration.
-	if o.indexer != nil {
-		_, _ = o.indexer.SyncWorkspace(ctx, ws.ID, ws.RootPath)
 	}
 
 	cfg := o.getConfig()
@@ -342,7 +237,6 @@ func (o *Orchestrator) executeFSM(ctx context.Context, cancel context.CancelFunc
 	consecutiveValErrors := 0
 	lastCallSig := ""
 	repeatCount := 0
-	stagedChangeSetID := ""
 
 	toolDefs := o.registry.Definitions()
 
@@ -356,8 +250,7 @@ func (o *Orchestrator) executeFSM(ctx context.Context, cancel context.CancelFunc
 			return
 		}
 
-		// Build LLM context from persisted session messages (windowed safely).
-		msgs, err := o.buildLLMMessages(ctx, ws, sess.ID)
+		msgs, err := o.buildLLMMessages(ctx, sess.ID)
 		if err != nil {
 			finalize(storage.RunStatusFailed, "Failed to build context: "+err.Error(), "")
 			return
@@ -439,30 +332,17 @@ func (o *Orchestrator) executeFSM(ctx context.Context, cancel context.CancelFunc
 			DurationMS: llmDur,
 		})
 
-		// If model produced no tool calls, finalize either as AWAITING_APPROVAL (if staged changes exist) or COMPLETED.
 		if len(resp.Message.ToolCalls) == 0 {
-			if stagedChangeSetID != "" {
-				cs, csErr := o.store.GetChangeSet(context.Background(), stagedChangeSetID)
-				if csErr == nil && len(cs.Items) > 0 {
-					finalize(storage.RunStatusAwaitingApproval, "", "")
-					o.bus.Publish(run.ID, EventApprovalRequired, map[string]any{
-						"changeset": cs,
-					})
-					return
-				}
-			}
 			finalize(storage.RunStatusCompleted, "", "")
 			return
 		}
 
-		// Dispatch each tool call in this turn
 		for _, tc := range resp.Message.ToolCalls {
 			if ctx.Err() != nil {
 				finalize(storage.RunStatusCancelled, "Run cancelled by user", "")
 				return
 			}
 
-			// Loop detection guardrail
 			sig := hashString(tc.Function.Name + ":" + tc.Function.Arguments)
 			if sig == lastCallSig {
 				repeatCount++
@@ -492,9 +372,8 @@ func (o *Orchestrator) executeFSM(ctx context.Context, cancel context.CancelFunc
 				}
 			} else {
 				execRes, execErr = tImpl.Execute(ctx, tool.ExecContext{
-					WorkspaceID:   ws.ID,
-					WorkspaceRoot: ws.RootPath,
-					RunID:         run.ID,
+					SessionID: sess.ID,
+					RunID:     run.ID,
 				}, tc.Function.Arguments)
 			}
 			toolDur := time.Since(toolStart).Milliseconds()
@@ -536,7 +415,6 @@ func (o *Orchestrator) executeFSM(ctx context.Context, cancel context.CancelFunc
 					continue
 				}
 
-				// Non-validation fatal tool error
 				_ = o.store.AppendRunStep(context.Background(), storage.RunStep{
 					ID:         "step_" + uuid.NewString()[:8],
 					RunID:      run.ID,
@@ -552,11 +430,7 @@ func (o *Orchestrator) executeFSM(ctx context.Context, cancel context.CancelFunc
 				return
 			}
 
-			// Tool succeeded
 			consecutiveValErrors = 0
-			if execRes.ChangeSetID != "" {
-				stagedChangeSetID = execRes.ChangeSetID
-			}
 
 			_ = o.store.AppendMessage(context.Background(), storage.Message{
 				ID:         "msg_" + uuid.NewString()[:8],
@@ -578,14 +452,12 @@ func (o *Orchestrator) executeFSM(ctx context.Context, cancel context.CancelFunc
 				DurationMS: toolDur,
 			})
 			o.bus.Publish(run.ID, EventToolEnd, map[string]any{
-				"step_index":   stepIndex,
-				"tool_name":    tc.Function.Name,
-				"output":       truncateText(execRes.Output, 600),
-				"duration_ms":  toolDur,
-				"changeset_id": execRes.ChangeSetID,
+				"step_index":  stepIndex,
+				"tool_name":   tc.Function.Name,
+				"output":      truncateText(execRes.Output, 600),
+				"duration_ms": toolDur,
 			})
 
-			// Handle ask_user pause
 			if execRes.PauseForUserInput {
 				finalize(storage.RunStatusAwaitingInput, "", execRes.PendingQuestion)
 				o.bus.Publish(run.ID, EventUserInputRequired, map[string]any{
@@ -599,13 +471,12 @@ func (o *Orchestrator) executeFSM(ctx context.Context, cancel context.CancelFunc
 	finalize(storage.RunStatusFailed, fmt.Sprintf("Guardrail tripped: reached max steps limit (%d)", maxSteps), "")
 }
 
-func (o *Orchestrator) buildLLMMessages(ctx context.Context, ws storage.Workspace, sessionID string) ([]llm.Message, error) {
+func (o *Orchestrator) buildLLMMessages(ctx context.Context, sessionID string) ([]llm.Message, error) {
 	stored, err := o.store.ListMessages(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
 
-	// Keep the latest 40 messages while ensuring we never cut right before an orphaned "tool" message.
 	const maxHistory = 40
 	start := 0
 	if len(stored) > maxHistory {
@@ -620,7 +491,6 @@ func (o *Orchestrator) buildLLMMessages(ctx context.Context, ws storage.Workspac
 	if sysPrompt == "" {
 		sysPrompt = config.DefaultSystemPrompt()
 	}
-	sysPrompt = strings.ReplaceAll(sysPrompt, "{{workspace_name}}", ws.Name)
 	sysPrompt += cfg.FormatSkillCatalog()
 
 	msgs := make([]llm.Message, 0, len(stored)-start+1)

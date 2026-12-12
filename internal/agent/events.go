@@ -14,7 +14,6 @@ const (
 	EventToolStart         EventType = "tool_start"
 	EventToolEnd           EventType = "tool_end"
 	EventValidationRetry   EventType = "validation_retry"
-	EventApprovalRequired  EventType = "approval_required"
 	EventUserInputRequired EventType = "user_input_required"
 	EventRunUsage          EventType = "run_usage"
 	EventRunDone           EventType = "run_done"

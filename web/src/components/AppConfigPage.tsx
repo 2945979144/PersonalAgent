@@ -5,8 +5,6 @@ import {
   Code2,
   Cpu,
   FileText,
-  FolderOpen,
-  FolderPlus,
   History,
   KeyRound,
   Layers,
@@ -25,9 +23,7 @@ import type {
   GuardrailConfig,
   RemoteModel,
   SkillBlock,
-  Workspace,
 } from '../api/types'
-import { FolderPickerModal } from './FolderPickerModal'
 
 interface EditableProfile {
   id: string
@@ -45,17 +41,13 @@ interface EditableProfile {
 
 interface AppConfigPageProps {
   client: AgentClient
-  workspaces: Workspace[]
   onConfigPublished: (snap: AppConfigSnapshot) => void
-  onWorkspacesChanged: () => Promise<void>
   showToast: (msg: string) => void
 }
 
 export const AppConfigPage: React.FC<AppConfigPageProps> = ({
   client,
-  workspaces,
   onConfigPublished,
-  onWorkspacesChanged,
   showToast,
 }) => {
   const [snapshot, setSnapshot] = useState<AppConfigSnapshot | null>(null)
@@ -82,10 +74,6 @@ export const AppConfigPage: React.FC<AppConfigPageProps> = ({
   const [remoteModels, setRemoteModels] = useState<RemoteModel[]>([])
   const [probeError, setProbeError] = useState('')
 
-  // Workspace creation form
-  const [wsName, setWsName] = useState('')
-  const [wsPath, setWsPath] = useState('')
-  const [pickerOpen, setPickerOpen] = useState(false)
   const [busy, setBusy] = useState(false)
 
   const hydrateFromSnapshot = useCallback((snap: AppConfigSnapshot) => {
@@ -255,23 +243,6 @@ export const AppConfigPage: React.FC<AppConfigPageProps> = ({
     setProfiles(next)
     if (activeProfileId === target.id) {
       setActiveProfileId(next[0].id)
-    }
-  }
-
-  const handleAddWorkspace = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!wsPath.trim()) return
-    setBusy(true)
-    try {
-      await client.createWorkspace(wsName.trim(), wsPath.trim())
-      setWsName('')
-      setWsPath('')
-      await onWorkspacesChanged()
-      showToast('工作空间已安全挂载并完成 FTS5 初始索引')
-    } catch (err) {
-      showToast('挂载失败: ' + (err as Error).message)
-    } finally {
-      setBusy(false)
     }
   }
 
@@ -774,79 +745,6 @@ export const AppConfigPage: React.FC<AppConfigPageProps> = ({
               ))}
             </div>
           </section>
-
-          {/* Card 4: Workspaces Management */}
-          <section className="rounded-2xl border border-zinc-800 bg-zinc-900/40 p-5 space-y-4">
-            <div className="flex items-center gap-2">
-              <FolderPlus className="h-4 w-4 text-sky-400" />
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-200">
-                本地工作空间管理（Path Jail 安全沙箱边界）
-              </h2>
-            </div>
-
-            <form onSubmit={handleAddWorkspace} className="space-y-2.5">
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <input
-                  value={wsName}
-                  onChange={(e) => setWsName(e.target.value)}
-                  placeholder="工作空间别名 (可选，选完目录自动填)"
-                  className="sm:w-52 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-600 focus:border-indigo-500 focus:outline-none"
-                />
-                <div className="flex flex-1 gap-2">
-                  <input
-                    value={wsPath}
-                    onChange={(e) => setWsPath(e.target.value)}
-                    placeholder="点击右侧「浏览文件夹」选择本地目录..."
-                    className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 placeholder-zinc-600 focus:border-indigo-500 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    disabled={client.mode === 'demo'}
-                    onClick={() => setPickerOpen(true)}
-                    className="flex shrink-0 items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5" /> 浏览文件夹
-                  </button>
-                </div>
-                <button
-                  type="submit"
-                  disabled={busy || !wsPath.trim() || client.mode === 'demo'}
-                  className="shrink-0 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
-                >
-                  + 挂载并索引
-                </button>
-              </div>
-            </form>
-
-            <div className="space-y-2">
-              {workspaces.map((ws) => (
-                <div
-                  key={ws.id}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="font-semibold text-zinc-200">
-                      {ws.name} <span className="ml-1 font-normal text-zinc-500">({ws.file_count} .md)</span>
-                    </div>
-                    <div className="truncate font-mono text-[11px] text-zinc-500">{ws.root_path}</div>
-                  </div>
-                  {client.mode === 'live' && (
-                    <button
-                      onClick={async () => {
-                        await client.deleteWorkspace(ws.id)
-                        await onWorkspacesChanged()
-                        showToast(`已解绑工作空间 ${ws.name}（不会删除磁盘上的任何原文件）`)
-                      }}
-                      className="rounded p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-rose-400"
-                      title="解绑工作空间"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          </section>
         </div>
       </div>
 
@@ -915,20 +813,6 @@ export const AppConfigPage: React.FC<AppConfigPageProps> = ({
           )}
         </div>
       </aside>
-      <FolderPickerModal
-        open={pickerOpen}
-        client={client}
-        initialPath={wsPath}
-        onClose={() => setPickerOpen(false)}
-        onSelect={(selectedPath) => {
-          setWsPath(selectedPath)
-          if (!wsName.trim()) {
-            const parts = selectedPath.replace(/[\\/]+$/, '').split(/[\\/]/)
-            const folderName = parts[parts.length - 1]
-            if (folderName) setWsName(folderName)
-          }
-        }}
-      />
     </div>
   )
 }

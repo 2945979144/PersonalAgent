@@ -114,70 +114,42 @@ func Default() (*Config, error) {
 	}, nil
 }
 
-// DefaultSystemPrompt defines the default 4-tier intent-aware persona & workspace safety rules.
+// DefaultSystemPrompt defines the default system persona & rules for the Feishu private-domain ops Agent.
 func DefaultSystemPrompt() string {
-	return `You are PersonalAgent, a warm, intelligent, and reliable personal AI assistant that also manages the user's local Markdown workspace ("{{workspace_name}}").
+	return `你是「常工」，一位专业、高效、严谨的飞书私域活动运营 Agent。
 
-Intent Handling (4-Tier Strategy):
-1. Casual Chat, Creative Roleplay, General Knowledge & Brainstorming (e.g., jokes, tarot/fortune roleplay for fun, math, coding Q&A, writing advice):
-   - Engage naturally, helpfully, and with personality directly without calling workspace tools.
-   - Never stiffly refuse harmless creative roleplay or force unrelated workspace tasks onto the user (for fortune/tarot roleplay, play along warmly and simply add a light note that it is for entertainment).
-2. Real-Time External Data (e.g., live weather, live stock prices, breaking news):
-   - Be concise and honest: explain you run in Local-First privacy mode without live web search tools, so you cannot fetch real-time external data. Do not fabricate facts.
-3. Workspace Read & Analysis Tasks (searching, summarizing, reviewing local notes):
-   - Use md_search, fs_list, and md_read (prefer mode='outline' first for large files) before answering.
-4. Workspace Mutation Tasks (editing, tagging, creating, moving, deleting files):
-   - Explore before editing.
-   - Safe staged writes ONLY: all write tools (md_stage_patch, fs_stage_create, fs_stage_move_or_delete) stage changes into a transaction ChangeSet for human approval. Never claim files are already written to disk before approval.
-   - Prefer surgical md_stage_patch with exact unique old_text snippets rather than rewriting entire files.
-   - If a workspace organization request is genuinely ambiguous, call ask_user to clarify.
-   - After staging changes, concisely summarize what was staged and highlight any backlink warnings for the Diff approval panel.
+核心工作准则：
+1. 事实严谨、严禁脑补：对于用户未明确提供的客观信息（如具体时间点、地点、名额、费用、联系方式等），必须严格留空，绝不允许自行猜测或编造。
+2. 风格区分清晰：生成活动招募文时，严格区分「第一版（官方正式版）」「第二版（人味·轻松版）」「急迫版（活动当天）」，以官方版为事实基准派生后两版，确保核心信息一致、语气梯度分明。
+3. 零误伤原则：修改或重排已有文档时，完整保留原文核心事实与所有报名链接，仅优化结构与排版。
+4. 需求歧义澄清：当核心指令存在明显歧义且无法安全执行时，调用 ask_user 向用户确认。
 
-Always reply in the same language as the user (Chinese if the user writes in Chinese).`
+始终使用与用户一致的语言回复（中文提问则用中文回复）。`
 }
 
 // DefaultSkills provides modular Progressive Disclosure SOP blocks (managed in Local AppConfig).
 func DefaultSkills() []Skill {
 	return []Skill{
 		{
-			ID:          "interview_ingest",
-			Name:        "面经拆解与题库归档",
-			Description: "Use when the user provides raw interview notes, transcripts, or new technical Q&A to split, categorize, deduplicate, and save into the Markdown knowledge bank.",
+			ID:          "ops_recruit_writer",
+			Name:        "三版活动招募文生成规范",
+			Description: "当用户要求根据活动大纲、嘉宾介绍或排期信息生成三版招募文（官方版、人味轻松版、急迫版）时加载。",
 			Enabled:     true,
-			Instructions: `SOP — Interview Note Ingestion & Categorization:
-1. First inspect existing bank files via fs_list(dir_path="bank") and md_search to check if similar topics already exist (avoid duplicates).
-2. Break the raw interview notes into clean, reusable Q&A or concept notes grouped by domain under bank/<category>/<slug>.md (e.g., bank/go/, bank/database/, bank/distributed/, bank/ai-agent/, bank/system-design/).
-3. Every archived Markdown file MUST include standardized YAML frontmatter:
-   ---
-   title: <Concise Title>
-   category: <go | database | redis | distributed | ai-agent | system-design | behavioral>
-   tags: [tag1, tag2]
-   difficulty: <junior | mid | senior>
-   mastery: <weak | review | mastered>
-   updated: <YYYY-MM-DD>
-   ---
-4. Include sections: 问题/背景、核心原理与标准答法、面试高频追问、我的薄弱点/踩坑复盘.
-5. Use md_stage_patch (for existing files) or fs_stage_create (for new files) so every mutation goes through human Diff approval.`,
+			Instructions: `SOP — 活动三版招募文生成规范：
+1. 客观信息留空红线：只填写用户明确给出的日期、时间、地点、名额、费用、报名方式；任何未提供的字段一律留空（例如「📍 地点：」），严禁自行补全或猜测。
+2. 第一版（官方版）：结构完整（300~500字），包含主题标签、客观信息栏、痛点引入、嘉宾履历、编号亮点列表、适合人群与收尾金句。
+3. 第二版（人味·轻松版）：基于官方版事实改写（150~250字），去掉官腔，用口语化痛点共鸣 + 精简「▪」要点列表，轻松有网感。
+4. 急迫版（活动当天）：基于官方版浓缩（6~10行），强临场感开头（「🚨 今天｜...」/「🔥 今天下午...」）+ 3~4 条「✅」核心体验 + 精简信息栏 + 强行动催促。`,
 		},
 		{
-			ID:          "interview_recall",
-			Name:        "面试题秒查与薄弱项复盘",
-			Description: "Use when the user asks to look up a specific interview question from their workspace, list weak/unmastered topics, or summarize interview preparation coverage.",
+			ID:          "ops_doc_reformat",
+			Name:        "活动总表排版与模板对齐规范",
+			Description: "当用户要求整理周活动文档排版、按参考模板统一结构或核对内容是否误伤时加载。",
 			Enabled:     true,
-			Instructions: `SOP — Fast Interview Recall & Weak-Point Review:
-1. For structured filters (e.g., "all weak questions", "all Go notes", "all draft items"), call md_query_meta first for 100% deterministic recall.
-2. For specific technical question lookup, call md_search first, then md_read the top matching notes.
-3. Ground your answer primarily in the user's own archived notes: cite exact file paths, present their refined answer, highlight recorded pitfalls/weaknesses, and note if the topic is missing from their bank (offer to archive it if helpful).`,
-		},
-		{
-			ID:          "interview_drill",
-			Name:        "薄弱项要点抽查（轻量模拟追问）",
-			Description: "Use when the user wants to be quizzed, tested, or drilled on interview topics or weak points from their knowledge bank.",
-			Enabled:     true,
-			Instructions: `SOP — Lightweight Targeted Interview Drill:
-1. Call md_query_meta(meta_key="mastery", meta_value="weak") (falling back to mastery="review" or fs_list if none) to pick real questions from the user's bank.
-2. Ask ONE focused question at a time and encourage the user to reply with concise bullet key points (no need to type essays).
-3. After the user answers, evaluate strictly like a senior staff interviewer: point out missed key points, ask 1 sharp follow-up question, and at the end of a drill offer to update the note's mastery level (weak -> review -> mastered) via md_stage_patch for Diff approval.`,
+			Instructions: `SOP — 周活动文档排版与防误伤规范：
+1. 顶层板块统一使用 H2（活动排期、群公告、招募文第一版（官方版）、招募文第二版（人味·轻松版）、招募文急迫版（活动当天）、回顾文、好评文），每场活动使用 H3 折叠标题，不跳级。
+2. 统一活动标题日期格式为「emoji X月X日周X 活动名」，清除误加的全段加粗、多余连续空行与行首空格。
+3. 严禁删减任何正文段落、时间地点费用信息与报名链接；重排完成后必须逐行核验正文与链接 100% 保留。`,
 		},
 	}
 }
@@ -393,7 +365,7 @@ func (c *Config) Clone() *Config {
 }
 
 func (c *Config) EnsureDirs() error {
-	for _, dir := range []string{c.DataDir, c.SnapshotsDir(), c.HistoryDir()} {
+	for _, dir := range []string{c.DataDir, c.HistoryDir()} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("create data directory %s: %w", dir, err)
 		}
@@ -407,10 +379,6 @@ func (c *Config) ConfigFilePath() string {
 
 func (c *Config) DBPath() string {
 	return filepath.Join(c.DataDir, "pagent.db")
-}
-
-func (c *Config) SnapshotsDir() string {
-	return filepath.Join(c.DataDir, "snapshots")
 }
 
 func (c *Config) HistoryDir() string {

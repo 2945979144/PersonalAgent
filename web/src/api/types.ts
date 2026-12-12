@@ -2,44 +2,12 @@ export type RunStatus =
   | 'idle'
   | 'running'
   | 'awaiting_input'
-  | 'awaiting_approval'
-  | 'committing'
   | 'completed'
   | 'failed'
   | 'cancelled'
-  | 'rolled_back'
-
-export type ChangeSetStatus = 'pending' | 'committed' | 'rejected' | 'rolled_back'
-export type TxOpType = 'patch' | 'create' | 'move' | 'delete'
-
-export interface Workspace {
-  id: string
-  name: string
-  root_path: string
-  file_count: number
-  created_at: string
-  updated_at: string
-}
-
-export interface FileNode {
-  name: string
-  path: string
-  is_dir: boolean
-  size?: number
-  children?: FileNode[]
-}
-
-export interface FilePreview {
-  path: string
-  content: string
-  title: string
-  tags: string[]
-  headings: string[]
-}
 
 export interface Session {
   id: string
-  workspace_id: string
   title: string
   thinking_mode: 'disabled' | 'enabled'
   created_at: string
@@ -88,40 +56,13 @@ export interface RunStep {
   id: string
   run_id: string
   step_index: number
-  step_type: 'llm_call' | 'tool_call' | 'validation_retry' | 'approval'
+  step_type: 'llm_call' | 'tool_call' | 'validation_retry'
   tool_name?: string
   input_json?: string
   output_text?: string
   status: 'ok' | 'error'
   duration_ms: number
   created_at: string
-}
-
-export interface TxItem {
-  id: string
-  changeset_id: string
-  op_type: TxOpType
-  source_path: string
-  target_path: string
-  base_sha256: string
-  staged_content?: string
-  unified_diff: string
-  backlink_warnings_json?: string
-  snapshot_path?: string
-  approved: boolean
-  apply_status: 'pending' | 'applied' | 'skipped' | 'reverted'
-}
-
-export interface TxChangeSet {
-  id: string
-  workspace_id: string
-  run_id: string
-  status: ChangeSetStatus
-  summary: string
-  items?: TxItem[]
-  created_at: string
-  committed_at?: string
-  rolled_back_at?: string
 }
 
 export interface GuardrailConfig {
@@ -233,7 +174,6 @@ export interface StreamEvent {
     | 'tool_start'
     | 'tool_end'
     | 'validation_retry'
-    | 'approval_required'
     | 'user_input_required'
     | 'run_usage'
     | 'run_done'
@@ -242,23 +182,8 @@ export interface StreamEvent {
   payload: Record<string, unknown>
 }
 
-export interface LocalBrowseEntry {
-  name: string
-  path: string
-  is_drive?: boolean
-}
-
-export interface LocalBrowseResult {
-  current_path: string
-  parent_path: string
-  md_count: number
-  shortcuts: Array<{ label: string; path: string }>
-  drives: LocalBrowseEntry[]
-  entries: LocalBrowseEntry[]
-}
-
 export interface AgentClient {
-  readonly mode: 'live' | 'demo'
+  readonly mode: 'live'
   getConfig(): Promise<AppConfig>
   updateConfig(patch: { base_url?: string; api_key?: string; model?: string; strict_tools?: boolean }): Promise<AppConfig>
   getAppConfig(): Promise<AppConfigSnapshot>
@@ -267,26 +192,15 @@ export interface AgentClient {
   listAppConfigHistory(): Promise<AppConfigHistoryEntry[]>
   rollbackAppConfig(version: number): Promise<AppConfigSnapshot>
   fetchUpstreamModels(baseUrl?: string, apiKey?: string): Promise<{ base_url: string; models: RemoteModel[] }>
-  listWorkspaces(): Promise<Workspace[]>
-  createWorkspace(name: string, rootPath: string): Promise<Workspace>
-  deleteWorkspace(id: string): Promise<void>
-  browseLocalFS(path?: string): Promise<LocalBrowseResult>
-  createLocalDir(parentPath: string, name: string): Promise<{ path: string; name: string }>
-  getWorkspaceFiles(workspaceId: string): Promise<FileNode[]>
-  readWorkspaceFile(workspaceId: string, relPath: string): Promise<FilePreview>
-  reindexWorkspace(workspaceId: string): Promise<{ total_files: number; indexed_files: number }>
-  listSessions(workspaceId: string): Promise<Session[]>
-  createSession(workspaceId: string, title?: string): Promise<Session>
+  listSessions(): Promise<Session[]>
+  createSession(title?: string): Promise<Session>
+  deleteSession(id: string): Promise<void>
   listMessages(sessionId: string): Promise<Message[]>
   sendMessage(sessionId: string, content: string, thinkingMode: 'disabled' | 'enabled'): Promise<Run>
   listRuns(sessionId: string): Promise<Run[]>
-  getRun(runId: string): Promise<{ run: Run; changeset: TxChangeSet | null }>
+  getRun(runId: string): Promise<{ run: Run }>
   listRunSteps(runId: string): Promise<RunStep[]>
   cancelRun(runId: string): Promise<void>
   replyToRun(runId: string, answer: string): Promise<Run>
   subscribeRunEvents(runId: string, onEvent: (ev: StreamEvent) => void, onClose?: () => void): () => void
-  listTransactions(workspaceId: string): Promise<TxChangeSet[]>
-  approveTransaction(txId: string, itemIds: string[]): Promise<TxChangeSet>
-  rejectTransaction(txId: string, feedback: string): Promise<{ transaction: TxChangeSet; replan_run?: Run | null }>
-  rollbackTransaction(txId: string): Promise<TxChangeSet>
 }

@@ -36,17 +36,14 @@ func IsValidationError(err error) bool {
 }
 
 type ExecContext struct {
-	WorkspaceID   string
-	WorkspaceRoot string
-	RunID         string
+	SessionID string
+	RunID     string
 }
 
 type ExecResult struct {
 	Output            string // Text returned to the LLM as role=tool
 	PauseForUserInput bool   // Set true by ask_user
 	PendingQuestion   string // JSON payload for ask_user
-	ChangeSetID       string // Populated when a mutating tool stages an item
-	StagedItemID      string
 }
 
 type Tool interface {
