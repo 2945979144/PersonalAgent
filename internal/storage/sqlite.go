@@ -133,7 +133,55 @@ CREATE TABLE IF NOT EXISTS feishu_chat_sessions (
 );
 `
 	_, err := s.db.Exec(schema)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.migrateLegacySessionsTable()
+}
+
+// migrateLegacySessionsTable drops the obsolete NOT NULL workspace_id column from pre-refactor pagent.db files.
+func (s *Store) migrateLegacySessionsTable() error {
+	rows, err := s.db.Query(`PRAGMA table_info(sessions)`)
+	if err != nil {
+		return err
+	}
+	hasWorkspaceID := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil && name == "workspace_id" {
+			hasWorkspaceID = true
+		}
+	}
+	_ = rows.Close()
+	if !hasWorkspaceID {
+		return nil
+	}
+
+	stmts := []string{
+		`PRAGMA foreign_keys = OFF;`,
+		`CREATE TABLE sessions_new (
+			id TEXT PRIMARY KEY,
+			title TEXT NOT NULL,
+			thinking_mode TEXT NOT NULL DEFAULT 'disabled',
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL
+		);`,
+		`INSERT INTO sessions_new (id, title, thinking_mode, created_at, updated_at)
+		 SELECT id, title, thinking_mode, created_at, updated_at FROM sessions;`,
+		`DROP TABLE sessions;`,
+		`ALTER TABLE sessions_new RENAME TO sessions;`,
+		`PRAGMA foreign_keys = ON;`,
+	}
+	for _, st := range stmts {
+		if _, err := s.db.Exec(st); err != nil {
+			return fmt.Errorf("migrate legacy sessions table (%s): %w", st, err)
+		}
+	}
+	return nil
 }
 
 // ---------- Sessions ----------

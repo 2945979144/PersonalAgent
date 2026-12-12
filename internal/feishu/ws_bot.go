@@ -184,11 +184,15 @@ func (b *WSBot) processMessageAsync(apiClient *lark.Client, messageID, chatID, r
 		if len(title) > 36 {
 			title = title[:36]
 		}
-		_ = b.store.CreateSession(ctx, storage.Session{
+		if createErr := b.store.CreateSession(ctx, storage.Session{
 			ID:           sessionID,
 			Title:        title,
 			ThinkingMode: "disabled",
-		})
+		}); createErr != nil {
+			log.Printf("[FeishuWS] CreateSession failed for %s: %v", sessionID, createErr)
+			b.replyText(apiClient, messageID, fmt.Sprintf("创建会话失败：%v", createErr))
+			return
+		}
 	}
 
 	// 3. Execute Agent FSM run and reply in-thread.
