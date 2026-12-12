@@ -24,9 +24,10 @@ type FeishuToolDeps struct {
 	GetProvider func() llm.Provider
 }
 
-// RegisterFeishuTools registers the 6 Feishu private-domain ops tools into the Registry.
+// RegisterFeishuTools registers the Feishu private-domain ops tools into the Registry.
 func RegisterFeishuTools(reg *Registry, deps FeishuToolDeps) {
 	reg.Register(&feishuDocFetchTool{deps: deps})
+	reg.Register(&feishuDocCreateTool{deps: deps})
 	reg.Register(&opsDraftThreeVersionsTool{deps: deps})
 	reg.Register(&feishuDocWriteTool{deps: deps})
 	reg.Register(&feishuDocRollbackTool{deps: deps})
@@ -105,6 +106,65 @@ func (t *feishuDocFetchTool) Execute(ctx context.Context, _ ExecContext, rawArgs
 		"url":         doc.URL,
 		"mode":        mode,
 		"content":     slice,
+	}, "", "  ")
+	return ExecResult{Output: string(out)}, nil
+}
+
+// ---------- 1b. feishu_doc_create ----------
+
+type feishuDocCreateTool struct{ deps FeishuToolDeps }
+
+func (t *feishuDocCreateTool) Name() string { return "feishu_doc_create" }
+func (t *feishuDocCreateTool) Description() string {
+	return "新建一篇飞书云文档并写入内容（支持 Markdown 或 DocxXML），默认开启互联网获链可读，返回文档链接和 document_id。"
+}
+func (t *feishuDocCreateTool) Risk() RiskLevel { return RiskMutating }
+func (t *feishuDocCreateTool) ParametersSchema() json.RawMessage {
+	return json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"title": {"type": "string", "description": "新文档标题。"},
+			"content": {"type": "string", "description": "文档正文内容（Markdown 或 XML）。"},
+			"doc_format": {"type": "string", "enum": ["markdown", "xml"], "description": "内容格式，默认 markdown。"},
+			"public_readable": {"type": "boolean", "description": "是否设为互联网获链可读，默认 true。"}
+		},
+		"required": ["title", "content"],
+		"additionalProperties": false
+	}`)
+}
+
+func (t *feishuDocCreateTool) Execute(ctx context.Context, _ ExecContext, rawArgs string) (ExecResult, error) {
+	var args struct {
+		Title          string `json:"title"`
+		Content        string `json:"content"`
+		DocFormat      string `json:"doc_format"`
+		PublicReadable *bool  `json:"public_readable"`
+	}
+	if err := DecodeStrictJSON(t.Name(), rawArgs, &args); err != nil {
+		return ExecResult{}, err
+	}
+	docFormat := strings.TrimSpace(args.DocFormat)
+	if docFormat == "" {
+		docFormat = "markdown"
+	}
+	pub := true
+	if args.PublicReadable != nil {
+		pub = *args.PublicReadable
+	}
+	body := args.Content
+	if docFormat == "markdown" && !strings.HasPrefix(strings.TrimSpace(body), "# ") {
+		body = "# " + strings.TrimSpace(args.Title) + "\n\n" + body
+	}
+	res, err := t.deps.Executor.CreateDoc(ctx, body, docFormat, pub)
+	if err != nil {
+		return ExecResult{}, err
+	}
+	out, _ := json.MarshalIndent(map[string]any{
+		"status":          "created",
+		"document_id":     res.DocumentID,
+		"revision_id":     res.RevisionID,
+		"url":             res.URL,
+		"public_readable": pub,
 	}, "", "  ")
 	return ExecResult{Output: string(out)}, nil
 }

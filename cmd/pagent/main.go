@@ -225,8 +225,9 @@ func (a *orchRunnerAdapter) RunSync(ctx context.Context, sessionID, userText str
 	if runErr != "" {
 		return "", errors.New(runErr)
 	}
+	var parts []string
 	if out := strings.TrimSpace(contentBuf.String()); out != "" {
-		return out, nil
+		parts = append(parts, out)
 	}
 	if pendingQ != "" {
 		var q struct {
@@ -235,14 +236,17 @@ func (a *orchRunnerAdapter) RunSync(ctx context.Context, sessionID, userText str
 		}
 		if err := json.Unmarshal([]byte(pendingQ), &q); err == nil && q.Question != "" {
 			var b strings.Builder
-			b.WriteString("需要跟你确认一下：\n")
 			b.WriteString(q.Question)
 			for i, opt := range q.Options {
 				b.WriteString(fmt.Sprintf("\n%d. %s", i+1, opt))
 			}
-			return b.String(), nil
+			parts = append(parts, b.String())
+		} else {
+			parts = append(parts, pendingQ)
 		}
-		return pendingQ, nil
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, "\n\n"), nil
 	}
 	if msgs, err := a.store.ListMessages(ctx, sessionID); err == nil {
 		for i := len(msgs) - 1; i >= 0; i-- {

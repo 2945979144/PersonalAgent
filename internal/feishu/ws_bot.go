@@ -70,6 +70,10 @@ func (b *WSBot) Start(cfg config.FeishuConfig) {
 	eventHandler := larkdispatcher.NewEventDispatcher("", "").
 		OnP2MessageReceiveV1(func(evCtx context.Context, event *larkim.P2MessageReceiveV1) error {
 			return b.handleMessageEvent(evCtx, apiClient, event)
+		}).
+		OnP2MessageReadV1(func(_ context.Context, _ *larkim.P2MessageReadV1) error {
+			// Ignore read receipts cleanly without SDK "not found handler" noise.
+			return nil
 		})
 
 	wsClient := larkws.NewClient(
@@ -154,31 +158,27 @@ func (b *WSBot) handleMessageEvent(ctx context.Context, apiClient *lark.Client, 
 	}
 
 	// Dispatch asynchronously so the WebSocket ACK returns immediately (<100ms).
-	go b.processMessageAsync(apiClient, messageID, chatID, rootID, senderOpenID, userText)
+	go b.processMessageAsync(apiClient, messageID, chatID, chatType, rootID, senderOpenID, userText)
 	return nil
 }
 
-func (b *WSBot) processMessageAsync(apiClient *lark.Client, messageID, chatID, rootID, senderOpenID, userText string) {
+func (b *WSBot) processMessageAsync(apiClient *lark.Client, messageID, chatID, chatType, rootID, senderOpenID, userText string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
 	// 1. Immediate 👀 reaction acknowledgement.
 	b.addEyesReaction(ctx, apiClient, messageID)
 
-	// 2. Route to isolated session:
-	//    - Thread reply (root_id != ""): bind to that thread so multi-activity edits never mix.
-	//    - Top-level chat message: use the chat's active session pointer (rotatable via ops_reset_context).
-	var sessionID string
-	if rootID != "" {
-		sessionID = "feishu-thread-" + rootID
-	} else {
-		var err error
-		sessionID, err = b.store.GetActiveFeishuSession(ctx, chatID)
-		if errors.Is(err, storage.ErrNotFound) || sessionID == "" {
-			sessionID = "feishu-chat-" + chatID + "-" + uuid.NewString()[:6]
-			_ = b.store.SetActiveFeishuSession(ctx, chatID, sessionID)
-		}
+	// 2. Route to the chat's active session pointer (rotatable via ops_reset_context).
+	//    Always keep P2P and replies to existing chat messages in the same active session
+	//    so clicking "Reply" in Feishu never causes a split-brain empty session.
+	sessionID, err := b.store.GetActiveFeishuSession(ctx, chatID)
+	if errors.Is(err, storage.ErrNotFound) || sessionID == "" {
+		sessionID = "feishu-chat-" + chatID + "-" + uuid.NewString()[:6]
+		_ = b.store.SetActiveFeishuSession(ctx, chatID, sessionID)
 	}
+	log.Printf("[FeishuWS] Recv chat_type=%s chat=%s msg=%s root=%s -> session=%s text=%q",
+		chatType, chatID, messageID, rootID, sessionID, userText)
 	if _, err := b.store.GetSession(ctx, sessionID); errors.Is(err, storage.ErrNotFound) {
 		title := "飞书群聊 · " + chatID
 		if len(title) > 36 {
@@ -196,8 +196,10 @@ func (b *WSBot) processMessageAsync(apiClient *lark.Client, messageID, chatID, r
 	}
 
 	// 3. Execute Agent FSM run and reply in-thread.
+	start := time.Now()
 	reply, err := b.runner.RunSync(ctx, sessionID, userText)
 	if err != nil {
+		log.Printf("[FeishuWS] Run failed session=%s dur=%s err=%v", sessionID, time.Since(start).Round(time.Millisecond), err)
 		b.replyText(apiClient, messageID, fmt.Sprintf("执行遇到错误：%v", err))
 		return
 	}
@@ -205,6 +207,7 @@ func (b *WSBot) processMessageAsync(apiClient *lark.Client, messageID, chatID, r
 	if reply == "" {
 		reply = "已处理完成。"
 	}
+	log.Printf("[FeishuWS] Reply session=%s dur=%s len=%d", sessionID, time.Since(start).Round(time.Millisecond), len([]rune(reply)))
 	b.replyText(apiClient, messageID, reply)
 }
 
