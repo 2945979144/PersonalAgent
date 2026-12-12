@@ -183,8 +183,13 @@ func (a *orchRunnerAdapter) RunSync(ctx context.Context, sessionID, userText str
 			}
 		case agent.EventUserInputRequired:
 			if m, ok := ev.Payload.(map[string]any); ok {
-				if q, ok := m["question"].(string); ok {
-					pendingQ = q
+				switch v := m["question"].(type) {
+				case string:
+					pendingQ = v
+				case json.RawMessage:
+					pendingQ = string(v)
+				case []byte:
+					pendingQ = string(v)
 				}
 			}
 		case agent.EventRunError:
