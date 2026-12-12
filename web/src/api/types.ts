@@ -93,6 +93,16 @@ export interface SkillBlock {
   instructions: string
 }
 
+export interface FeishuConfig {
+  enabled: boolean
+  app_id: string
+  has_app_secret: boolean
+  masked_app_secret: string
+  default_webhook?: string
+  default_doc_token?: string
+  lark_cli_path?: string
+}
+
 export interface AppConfigSnapshot {
   version: number
   updated_at: string
@@ -115,6 +125,7 @@ export interface AppConfigSnapshot {
   skills: SkillBlock[]
   default_skills?: SkillBlock[]
   guardrails: GuardrailConfig
+  feishu?: FeishuConfig
   feature_flags: Record<string, string>
 }
 
@@ -136,6 +147,14 @@ export interface AppConfigPublishInput {
   system_prompt: string
   skills: SkillBlock[]
   guardrails: GuardrailConfig
+  feishu?: {
+    enabled: boolean
+    app_id: string
+    app_secret?: string
+    default_webhook?: string
+    default_doc_token?: string
+    lark_cli_path?: string
+  }
   feature_flags: Record<string, string>
 }
 

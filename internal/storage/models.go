@@ -61,3 +61,16 @@ type RunStep struct {
 	DurationMS int64     `json:"duration_ms"`
 	CreatedAt  time.Time `json:"created_at"`
 }
+
+// FeishuDocTx records a pre-write snapshot of a Feishu Cloud Document so users can say "@常工 回滚".
+type FeishuDocTx struct {
+	ID            string    `json:"id"`
+	SessionID     string    `json:"session_id"`
+	DocToken      string    `json:"doc_token"`
+	Action        string    `json:"action"` // "write" | "reformat" | "sync_rhythm"
+	PreRevisionID int       `json:"pre_revision_id"`
+	BackupContent string    `json:"backup_content"` // pre-write doc markdown/xml snapshot
+	Summary       string    `json:"summary"`
+	RolledBack    bool      `json:"rolled_back"`
+	CreatedAt     time.Time `json:"created_at"`
+}

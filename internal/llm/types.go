@@ -49,12 +49,13 @@ type StreamCallbacks struct {
 }
 
 type ChatRequest struct {
-	Model        string
-	Messages     []Message
-	Tools        []ToolDefinition
-	ThinkingMode string // "disabled" | "enabled"
-	Temperature  *float64
-	Callbacks    StreamCallbacks
+	Model          string
+	Messages       []Message
+	Tools          []ToolDefinition
+	ThinkingMode   string // "disabled" | "enabled"
+	ResponseFormat string // "" | "json_object"
+	Temperature    *float64
+	Callbacks      StreamCallbacks
 }
 
 type ChatResponse struct {

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -10,11 +12,14 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/2945979144/PersonalAgent/internal/agent"
 	"github.com/2945979144/PersonalAgent/internal/config"
+	"github.com/2945979144/PersonalAgent/internal/feishu"
 	"github.com/2945979144/PersonalAgent/internal/llm"
 	"github.com/2945979144/PersonalAgent/internal/server"
 	"github.com/2945979144/PersonalAgent/internal/storage"
@@ -42,11 +47,6 @@ func main() {
 	}
 	defer store.Close()
 
-	registry := tool.NewRegistry()
-	tool.RegisterBuiltins(registry, func() []config.Skill {
-		return cfgMgr.Get().Skills
-	})
-
 	buildProvider := func(c *config.Config) llm.Provider {
 		return llm.NewDeepSeekClient(
 			c.LLM.BaseURL,
@@ -58,10 +58,42 @@ func main() {
 		)
 	}
 
-	orch := agent.NewOrchestrator(cfg, store, registry, buildProvider(cfg))
+	var providerMu sync.RWMutex
+	activeProvider := buildProvider(cfg)
+	getProvider := func() llm.Provider {
+		providerMu.RLock()
+		defer providerMu.RUnlock()
+		return activeProvider
+	}
+
+	feishuExec := feishu.NewCLIExecutor(cfg.Feishu.LarkCLIPath)
+
+	registry := tool.NewRegistry()
+	tool.RegisterBuiltins(registry, func() []config.Skill {
+		return cfgMgr.Get().Skills
+	})
+	tool.RegisterFeishuTools(registry, tool.FeishuToolDeps{
+		Executor:    feishuExec,
+		Store:       store,
+		GetConfig:   cfgMgr.Get,
+		GetProvider: getProvider,
+	})
+
+	orch := agent.NewOrchestrator(cfg, store, registry, activeProvider)
+	wsBot := feishu.NewWSBot(store, &orchRunnerAdapter{orch: orch, store: store})
+	wsBot.Start(cfg.Feishu)
+
 	cfgMgr.OnChange(func(next *config.Config) {
-		orch.UpdateConfig(next, buildProvider(next))
-		log.Printf("[AppConfig] Hot-reloaded v%d -> profile=%s model=%s (%s)", next.Version, next.ActiveProfileID, next.LLM.Model, next.LLM.BaseURL)
+		p := buildProvider(next)
+		providerMu.Lock()
+		activeProvider = p
+		providerMu.Unlock()
+
+		feishuExec.BinPath = next.Feishu.LarkCLIPath
+		orch.UpdateConfig(next, p)
+		wsBot.Start(next.Feishu)
+		log.Printf("[AppConfig] Hot-reloaded v%d -> profile=%s model=%s (%s) feishu_ws=%v",
+			next.Version, next.ActiveProfileID, next.LLM.Model, next.LLM.BaseURL, next.Feishu.Enabled)
 	})
 
 	srv := server.New(cfgMgr, store, orch)
@@ -101,6 +133,7 @@ func main() {
 	<-stop
 
 	log.Println("Shutting down PersonalAgent gracefully...")
+	wsBot.Stop()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(ctx)
@@ -122,4 +155,101 @@ func launchStandaloneWindow(url string) {
 		return
 	}
 	_ = exec.Command("xdg-open", url).Start()
+}
+
+type orchRunnerAdapter struct {
+	orch  *agent.Orchestrator
+	store *storage.Store
+}
+
+func (a *orchRunnerAdapter) RunSync(ctx context.Context, sessionID, userText string) (string, error) {
+	run, err := a.orch.StartRun(ctx, sessionID, userText, "disabled")
+	if err != nil {
+		return "", err
+	}
+	replay, ch, closed, unsub := a.orch.EventBus().Subscribe(run.ID)
+	defer unsub()
+
+	var contentBuf strings.Builder
+	var pendingQ, runErr string
+
+	consume := func(ev agent.Event) bool {
+		switch ev.Type {
+		case agent.EventContentDelta:
+			if m, ok := ev.Payload.(map[string]any); ok {
+				if d, ok := m["delta"].(string); ok {
+					contentBuf.WriteString(d)
+				}
+			}
+		case agent.EventUserInputRequired:
+			if m, ok := ev.Payload.(map[string]any); ok {
+				if q, ok := m["question"].(string); ok {
+					pendingQ = q
+				}
+			}
+		case agent.EventRunError:
+			if m, ok := ev.Payload.(map[string]any); ok {
+				if e, ok := m["error"].(string); ok {
+					runErr = e
+				}
+			}
+			return true
+		case agent.EventRunDone:
+			return true
+		}
+		return false
+	}
+
+	finished := false
+	for _, ev := range replay {
+		if consume(ev) {
+			finished = true
+			break
+		}
+	}
+	for !finished && !closed {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case ev, ok := <-ch:
+			if !ok {
+				finished = true
+				break
+			}
+			if consume(ev) {
+				finished = true
+			}
+		}
+	}
+
+	if runErr != "" {
+		return "", errors.New(runErr)
+	}
+	if out := strings.TrimSpace(contentBuf.String()); out != "" {
+		return out, nil
+	}
+	if pendingQ != "" {
+		var q struct {
+			Question string   `json:"question"`
+			Options  []string `json:"options"`
+		}
+		if err := json.Unmarshal([]byte(pendingQ), &q); err == nil && q.Question != "" {
+			var b strings.Builder
+			b.WriteString("需要跟你确认一下：\n")
+			b.WriteString(q.Question)
+			for i, opt := range q.Options {
+				b.WriteString(fmt.Sprintf("\n%d. %s", i+1, opt))
+			}
+			return b.String(), nil
+		}
+		return pendingQ, nil
+	}
+	if msgs, err := a.store.ListMessages(ctx, sessionID); err == nil {
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].Role == "assistant" && strings.TrimSpace(msgs[i].Content) != "" {
+				return strings.TrimSpace(msgs[i].Content), nil
+			}
+		}
+	}
+	return "已处理完成。", nil
 }

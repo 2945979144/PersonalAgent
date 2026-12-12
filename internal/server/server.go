@@ -173,6 +173,7 @@ func (s *Server) buildAppConfigPayload(cfg *config.Config) map[string]any {
 		"skills":                cfg.Skills,
 		"default_skills":        config.DefaultSkills(),
 		"guardrails":            cfg.Guardrails,
+		"feishu":                cfg.Feishu,
 		"feature_flags":         cfg.FeatureFlags,
 	}
 }

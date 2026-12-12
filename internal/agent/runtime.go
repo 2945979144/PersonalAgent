@@ -499,10 +499,27 @@ func (o *Orchestrator) buildLLMMessages(ctx context.Context, sessionID string) (
 		Content: sysPrompt,
 	})
 
-	for _, m := range stored[start:] {
+	slice := stored[start:]
+	const (
+		recentKeepFull   = 8
+		toolCompactLimit = 1200
+		toolPreviewRunes = 240
+	)
+	for idx, m := range slice {
+		content := m.Content
+		// Slim down older large tool outputs (e.g. earlier feishu_doc_fetch dumps) to save tokens
+		// while preserving the most recent turns verbatim for follow-up edits.
+		isOlder := idx < len(slice)-recentKeepFull
+		if isOlder && m.Role == "tool" {
+			runes := []rune(content)
+			if len(runes) > toolCompactLimit {
+				content = string(runes[:toolPreviewRunes]) +
+					fmt.Sprintf("\n... [已折叠早期工具大输出，原长 %d 字，节省 Token；如需查看请重新调用工具]", len(runes))
+			}
+		}
 		lm := llm.Message{
 			Role:             m.Role,
-			Content:          m.Content,
+			Content:          content,
 			ReasoningContent: m.ReasoningContent,
 			ToolCallID:       m.ToolCallID,
 		}

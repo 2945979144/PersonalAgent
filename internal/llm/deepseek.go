@@ -61,14 +61,19 @@ func (e *apiError) Error() string {
 }
 
 type wireRequest struct {
-	Model         string           `json:"model"`
-	Messages      []wireMessage    `json:"messages"`
-	Tools         []ToolDefinition `json:"tools,omitempty"`
-	ToolChoice    string           `json:"tool_choice,omitempty"`
-	Thinking      *wireThinking    `json:"thinking,omitempty"`
-	Stream        bool             `json:"stream"`
-	StreamOptions *streamOptions   `json:"stream_options,omitempty"`
-	Temperature   *float64         `json:"temperature,omitempty"`
+	Model          string              `json:"model"`
+	Messages       []wireMessage       `json:"messages"`
+	Tools          []ToolDefinition    `json:"tools,omitempty"`
+	ToolChoice     string              `json:"tool_choice,omitempty"`
+	Thinking       *wireThinking       `json:"thinking,omitempty"`
+	ResponseFormat *wireResponseFormat `json:"response_format,omitempty"`
+	Stream         bool                `json:"stream"`
+	StreamOptions  *streamOptions      `json:"stream_options,omitempty"`
+	Temperature    *float64            `json:"temperature,omitempty"`
+}
+
+type wireResponseFormat struct {
+	Type string `json:"type"` // "json_object"
 }
 
 type wireThinking struct {
@@ -178,6 +183,9 @@ func (c *DeepSeekClient) Chat(ctx context.Context, req ChatRequest) (ChatRespons
 	}
 	if len(tools) > 0 {
 		payload.ToolChoice = "auto"
+	}
+	if strings.TrimSpace(req.ResponseFormat) != "" {
+		payload.ResponseFormat = &wireResponseFormat{Type: strings.TrimSpace(req.ResponseFormat)}
 	}
 
 	bodyBytes, err := json.Marshal(payload)

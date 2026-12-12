@@ -104,6 +104,33 @@ CREATE TABLE IF NOT EXISTS run_steps (
 	created_at DATETIME NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_run_steps_run_idx ON run_steps(run_id, step_index);
+
+CREATE TABLE IF NOT EXISTS feishu_events (
+	message_id TEXT PRIMARY KEY,
+	chat_id TEXT NOT NULL DEFAULT '',
+	sender_id TEXT NOT NULL DEFAULT '',
+	created_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS feishu_doc_tx (
+	id TEXT PRIMARY KEY,
+	session_id TEXT NOT NULL DEFAULT '',
+	doc_token TEXT NOT NULL,
+	action TEXT NOT NULL DEFAULT 'write',
+	pre_revision_id INTEGER NOT NULL DEFAULT 0,
+	backup_content TEXT NOT NULL DEFAULT '',
+	summary TEXT NOT NULL DEFAULT '',
+	rolled_back INTEGER NOT NULL DEFAULT 0,
+	created_at DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_feishu_doc_tx_session ON feishu_doc_tx(session_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_feishu_doc_tx_doc ON feishu_doc_tx(doc_token, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS feishu_chat_sessions (
+	chat_id TEXT PRIMARY KEY,
+	active_session_id TEXT NOT NULL,
+	updated_at DATETIME NOT NULL
+);
 `
 	_, err := s.db.Exec(schema)
 	return err
@@ -327,4 +354,123 @@ func (s *Store) ListRunSteps(ctx context.Context, runID string) ([]RunStep, erro
 		out = append(out, st)
 	}
 	return out, rows.Err()
+}
+
+// ---------- Feishu Event Dedup & Doc Tx Snapshots ----------
+
+// TryClaimFeishuEvent atomically records message_id; returns true if this is the first time seeing it.
+func (s *Store) TryClaimFeishuEvent(ctx context.Context, messageID, chatID, senderID string) (bool, error) {
+	if messageID == "" {
+		return true, nil
+	}
+	res, err := s.db.ExecContext(ctx,
+		`INSERT OR IGNORE INTO feishu_events (message_id, chat_id, sender_id, created_at) VALUES (?, ?, ?, ?)`,
+		messageID, chatID, senderID, time.Now().UTC(),
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+func (s *Store) RecordFeishuDocTx(ctx context.Context, tx FeishuDocTx) error {
+	if tx.CreatedAt.IsZero() {
+		tx.CreatedAt = time.Now().UTC()
+	}
+	rb := 0
+	if tx.RolledBack {
+		rb = 1
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO feishu_doc_tx (id, session_id, doc_token, action, pre_revision_id, backup_content, summary, rolled_back, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		tx.ID, tx.SessionID, tx.DocToken, tx.Action, tx.PreRevisionID, tx.BackupContent, tx.Summary, rb, tx.CreatedAt,
+	)
+	return err
+}
+
+func (s *Store) GetFeishuDocTx(ctx context.Context, txID string) (FeishuDocTx, error) {
+	var tx FeishuDocTx
+	var rb int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, session_id, doc_token, action, pre_revision_id, backup_content, summary, rolled_back, created_at
+		 FROM feishu_doc_tx WHERE id = ?`, txID,
+	).Scan(&tx.ID, &tx.SessionID, &tx.DocToken, &tx.Action, &tx.PreRevisionID, &tx.BackupContent, &tx.Summary, &rb, &tx.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return FeishuDocTx{}, ErrNotFound
+	}
+	tx.RolledBack = rb != 0
+	return tx, err
+}
+
+// GetLatestFeishuDocTx finds the most recent non-rolled-back transaction matching optional sessionID and/or docToken.
+func (s *Store) GetLatestFeishuDocTx(ctx context.Context, sessionID, docToken string) (FeishuDocTx, error) {
+	query := `SELECT id, session_id, doc_token, action, pre_revision_id, backup_content, summary, rolled_back, created_at
+	          FROM feishu_doc_tx WHERE rolled_back = 0`
+	args := make([]any, 0, 2)
+	if sessionID != "" {
+		query += ` AND session_id = ?`
+		args = append(args, sessionID)
+	}
+	if docToken != "" {
+		query += ` AND doc_token = ?`
+		args = append(args, docToken)
+	}
+	query += ` ORDER BY created_at DESC, rowid DESC LIMIT 1`
+
+	var tx FeishuDocTx
+	var rb int
+	err := s.db.QueryRowContext(ctx, query, args...).Scan(
+		&tx.ID, &tx.SessionID, &tx.DocToken, &tx.Action, &tx.PreRevisionID, &tx.BackupContent, &tx.Summary, &rb, &tx.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return FeishuDocTx{}, ErrNotFound
+	}
+	tx.RolledBack = rb != 0
+	return tx, err
+}
+
+func (s *Store) MarkFeishuDocTxRolledBack(ctx context.Context, txID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE feishu_doc_tx SET rolled_back = 1 WHERE id = ?`, txID)
+	return err
+}
+
+// ---------- Feishu Active Chat Session Pointer (for clean context reset) ----------
+
+func (s *Store) GetActiveFeishuSession(ctx context.Context, chatID string) (string, error) {
+	var sid string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT active_session_id FROM feishu_chat_sessions WHERE chat_id = ?`, chatID,
+	).Scan(&sid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return sid, err
+}
+
+func (s *Store) SetActiveFeishuSession(ctx context.Context, chatID, sessionID string) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO feishu_chat_sessions (chat_id, active_session_id, updated_at)
+		 VALUES (?, ?, ?)
+		 ON CONFLICT(chat_id) DO UPDATE SET active_session_id = excluded.active_session_id, updated_at = excluded.updated_at`,
+		chatID, sessionID, time.Now().UTC(),
+	)
+	return err
+}
+
+// RotateActiveFeishuSessionByCurrent switches any chat currently pointing at currentSessionID to newSessionID.
+func (s *Store) RotateActiveFeishuSessionByCurrent(ctx context.Context, currentSessionID, newSessionID string) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE feishu_chat_sessions SET active_session_id = ?, updated_at = ? WHERE active_session_id = ?`,
+		newSessionID, time.Now().UTC(), currentSessionID,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }

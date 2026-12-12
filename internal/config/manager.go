@@ -30,7 +30,17 @@ type PublishInput struct {
 	SystemPrompt    string               `json:"system_prompt"`
 	Skills          []Skill              `json:"skills"`
 	Guardrails      GuardrailConfig      `json:"guardrails"`
+	Feishu          *FeishuPublishInput  `json:"feishu,omitempty"`
 	FeatureFlags    map[string]string    `json:"feature_flags"`
+}
+
+type FeishuPublishInput struct {
+	Enabled         bool   `json:"enabled"`
+	AppID           string `json:"app_id"`
+	AppSecret       string `json:"app_secret,omitempty"` // empty keeps existing secret
+	DefaultWebhook  string `json:"default_webhook,omitempty"`
+	DefaultDocToken string `json:"default_doc_token,omitempty"`
+	LarkCLIPath     string `json:"lark_cli_path,omitempty"`
 }
 
 type ProfilePublishItem struct {
@@ -177,6 +187,16 @@ func (m *Manager) Publish(in PublishInput) (*Config, error) {
 	}
 	if in.Guardrails.MaxLoopRepeats > 0 {
 		next.Guardrails.MaxLoopRepeats = in.Guardrails.MaxLoopRepeats
+	}
+	if in.Feishu != nil {
+		next.Feishu.Enabled = in.Feishu.Enabled
+		next.Feishu.AppID = strings.TrimSpace(in.Feishu.AppID)
+		if sec := strings.TrimSpace(in.Feishu.AppSecret); sec != "" {
+			next.Feishu.AppSecret = sec
+		}
+		next.Feishu.DefaultWebhook = strings.TrimSpace(in.Feishu.DefaultWebhook)
+		next.Feishu.DefaultDocToken = strings.TrimSpace(in.Feishu.DefaultDocToken)
+		next.Feishu.LarkCLIPath = strings.TrimSpace(in.Feishu.LarkCLIPath)
 	}
 	if in.FeatureFlags != nil {
 		next.FeatureFlags = make(map[string]string, len(in.FeatureFlags))

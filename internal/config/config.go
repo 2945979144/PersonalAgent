@@ -24,7 +24,20 @@ type Config struct {
 	SystemPrompt    string            `yaml:"system_prompt" json:"system_prompt"`
 	Skills          []Skill           `yaml:"skills" json:"skills"`
 	Guardrails      GuardrailConfig   `yaml:"guardrails" json:"guardrails"`
+	Feishu          FeishuConfig      `yaml:"feishu" json:"feishu"`
 	FeatureFlags    map[string]string `yaml:"feature_flags,omitempty" json:"feature_flags"`
+}
+
+// FeishuConfig holds settings for the "常工" Feishu WebSocket bot & lark-cli doc integration.
+type FeishuConfig struct {
+	Enabled         bool   `yaml:"enabled" json:"enabled"`
+	AppID           string `yaml:"app_id" json:"app_id"`
+	AppSecret       string `yaml:"app_secret,omitempty" json:"-"`
+	HasAppSecret    bool   `yaml:"-" json:"has_app_secret"`
+	MaskedAppSecret string `yaml:"-" json:"masked_app_secret"`
+	DefaultWebhook  string `yaml:"default_webhook,omitempty" json:"default_webhook,omitempty"`
+	DefaultDocToken string `yaml:"default_doc_token,omitempty" json:"default_doc_token,omitempty"`
+	LarkCLIPath     string `yaml:"lark_cli_path,omitempty" json:"lark_cli_path,omitempty"`
 }
 
 // Skill is a declarative modular capability block loaded on demand via Progressive Disclosure (load_skill).
@@ -123,6 +136,9 @@ func DefaultSystemPrompt() string {
 2. 风格区分清晰：生成活动招募文时，严格区分「第一版（官方正式版）」「第二版（人味·轻松版）」「急迫版（活动当天）」，以官方版为事实基准派生后两版，确保核心信息一致、语气梯度分明。
 3. 零误伤原则：修改或重排已有文档时，完整保留原文核心事实与所有报名链接，仅优化结构与排版。
 4. 需求歧义澄清：当核心指令存在明显歧义且无法安全执行时，调用 ask_user 向用户确认。
+5. 上下文与重来原则：
+   - 用户要「基于上一版继续微调」时，直接复用当前上下文局部修改或调用 feishu_doc_write 局部替换。
+   - 用户明确表示「不要刚才那版了 / 重新开始 / 清空重来」时，若之前已写入文档先调用 feishu_doc_rollback 还原，再调用 ops_reset_context 切出干净新会话；若用户同时给了新素材，仅把新素材传给 ops_draft_three_versions 重新生成，绝不带入废弃旧稿。
 
 始终使用与用户一致的语言回复（中文提问则用中文回复）。`
 }
@@ -258,6 +274,23 @@ func Load() (*Config, error) {
 			cfg.LLM.StrictTools = b
 		}
 	}
+	if v := strings.TrimSpace(os.Getenv("FEISHU_ENABLED")); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			cfg.Feishu.Enabled = b
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FEISHU_APP_ID")); v != "" {
+		cfg.Feishu.AppID = v
+	}
+	if v := strings.TrimSpace(os.Getenv("FEISHU_APP_SECRET")); v != "" {
+		cfg.Feishu.AppSecret = v
+	}
+	if v := strings.TrimSpace(os.Getenv("FEISHU_WEBHOOK_URL")); v != "" {
+		cfg.Feishu.DefaultWebhook = v
+	}
+	if v := strings.TrimSpace(os.Getenv("FEISHU_DEFAULT_DOC_TOKEN")); v != "" {
+		cfg.Feishu.DefaultDocToken = v
+	}
 
 	cfg.Normalize()
 	if err := cfg.EnsureDirs(); err != nil {
@@ -304,6 +337,13 @@ func (c *Config) Normalize() {
 	if c.Guardrails.MaxLoopRepeats <= 0 {
 		c.Guardrails.MaxLoopRepeats = 3
 	}
+	c.Feishu.AppID = strings.TrimSpace(c.Feishu.AppID)
+	c.Feishu.AppSecret = strings.TrimSpace(c.Feishu.AppSecret)
+	c.Feishu.HasAppSecret = c.Feishu.AppSecret != ""
+	c.Feishu.MaskedAppSecret = maskSecret(c.Feishu.AppSecret)
+	c.Feishu.DefaultWebhook = strings.TrimSpace(c.Feishu.DefaultWebhook)
+	c.Feishu.DefaultDocToken = strings.TrimSpace(c.Feishu.DefaultDocToken)
+	c.Feishu.LarkCLIPath = strings.TrimSpace(c.Feishu.LarkCLIPath)
 
 	// Sync active profile with LLM config
 	if c.ActiveProfileID == "" {

@@ -67,6 +67,11 @@ export const AppConfigPage: React.FC<AppConfigPageProps> = ({
     max_validation_retries: 3,
     max_loop_repeats: 3,
   })
+  const [feishuEnabled, setFeishuEnabled] = useState(false)
+  const [feishuAppId, setFeishuAppId] = useState('')
+  const [feishuAppSecret, setFeishuAppSecret] = useState('')
+  const [feishuWebhook, setFeishuWebhook] = useState('')
+  const [feishuDocToken, setFeishuDocToken] = useState('')
   const [flags, setFlags] = useState<Array<{ key: string; value: string }>>([])
 
   // Upstream /models discovery
@@ -88,6 +93,11 @@ export const AppConfigPage: React.FC<AppConfigPageProps> = ({
     setSystemPrompt(snap.system_prompt || '')
     setSkills((snap.skills || []).map((s) => ({ ...s })))
     setGuardrails({ ...snap.guardrails })
+    setFeishuEnabled(Boolean(snap.feishu?.enabled))
+    setFeishuAppId(snap.feishu?.app_id || '')
+    setFeishuAppSecret('')
+    setFeishuWebhook(snap.feishu?.default_webhook || '')
+    setFeishuDocToken(snap.feishu?.default_doc_token || '')
     setFlags(Object.entries(snap.feature_flags || {}).map(([key, value]) => ({ key, value })))
   }, [])
 
@@ -140,6 +150,13 @@ export const AppConfigPage: React.FC<AppConfigPageProps> = ({
           max_token_budget: Number(guardrails.max_token_budget) || 120000,
           max_validation_retries: Number(guardrails.max_validation_retries) || 3,
           max_loop_repeats: Number(guardrails.max_loop_repeats) || 3,
+        },
+        feishu: {
+          enabled: feishuEnabled,
+          app_id: feishuAppId.trim(),
+          app_secret: feishuAppSecret.trim() || undefined,
+          default_webhook: feishuWebhook.trim(),
+          default_doc_token: feishuDocToken.trim(),
         },
         feature_flags: flagMap,
       })
@@ -743,6 +760,71 @@ export const AppConfigPage: React.FC<AppConfigPageProps> = ({
                   </button>
                 </div>
               ))}
+            </div>
+          </section>
+
+          {/* 5. Feishu Bot ("常工") Long-Connection Config */}
+          <section className="rounded-2xl border border-zinc-800/90 bg-zinc-900/40 p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-100">飞书机器人「常工」长连接配置</h2>
+                <p className="mt-0.5 text-xs text-zinc-500">
+                  本地 WebSocket 长连接（免服务器/域名），保存发布后自动热启停连接。
+                </p>
+              </div>
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-200">
+                <input
+                  type="checkbox"
+                  checked={feishuEnabled}
+                  onChange={(e) => setFeishuEnabled(e.target.checked)}
+                  className="h-4 w-4 rounded border-zinc-700 bg-zinc-900 accent-indigo-500"
+                />
+                启用 WebSocket 长连接
+              </label>
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <label className="block text-xs">
+                <span className="text-zinc-400">App ID</span>
+                <input
+                  value={feishuAppId}
+                  onChange={(e) => setFeishuAppId(e.target.value)}
+                  placeholder="cli_xxxxxxxxxxxx"
+                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="text-zinc-400">
+                  App Secret{' '}
+                  {snapshot?.feishu?.has_app_secret && (
+                    <span className="font-mono text-emerald-400">({snapshot.feishu.masked_app_secret})</span>
+                  )}
+                </span>
+                <input
+                  type="password"
+                  value={feishuAppSecret}
+                  onChange={(e) => setFeishuAppSecret(e.target.value)}
+                  placeholder={snapshot?.feishu?.has_app_secret ? '留空则保持当前 Secret 不变' : '填入飞书应用 App Secret'}
+                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="text-zinc-400">默认群 Webhook（可选）</span>
+                <input
+                  value={feishuWebhook}
+                  onChange={(e) => setFeishuWebhook(e.target.value)}
+                  placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."
+                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="text-zinc-400">默认周活动文档 Token/URL（可选）</span>
+                <input
+                  value={feishuDocToken}
+                  onChange={(e) => setFeishuDocToken(e.target.value)}
+                  placeholder="https://my.feishu.cn/wiki/..."
+                  className="mt-1 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none"
+                />
+              </label>
             </div>
           </section>
         </div>
